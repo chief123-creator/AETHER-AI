@@ -1,0 +1,27 @@
+# ============================================
+# AETHER ASSISTANT - DEVELOPMENT DEPENDENCIES
+# ============================================
+
+-r requirements.txt          # Include production dependencies
+
+# ----- Testing -----
+pytest==8.2.0
+pytest-asyncio==0.23.7
+pytest-qt==4.4.0             # Testing PySide6 apps
+pytest-cov==5.0.0            # Coverage reports
+pytest-mock==3.14.0
+
+# ----- Code Quality -----
+black==24.4.2                # Code formatter
+isort==5.13.2                # Import sorter
+flake8==7.0.0                # Linter
+mypy==1.10.0                 # Type checker
+pre-commit==3.7.1            # Git hooks
+
+# ----- Documentation -----
+mkdocs==1.6.0                # Documentation generator
+mkdocs-material==9.5.25      # Better theme
+
+# ----- Development Tools -----
+ipython==8.24.0              # Better interactive shell
+watchdog==4.0.1              # File watching for auto-reload

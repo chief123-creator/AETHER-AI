@@ -1,0 +1,97 @@
+# ============================================
+# AETHER ASSISTANT - .gitignore
+# ============================================
+
+# ----- Environment & Secrets -----
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# ----- Python -----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+*.manifest
+*.spec
+pip-log.txt
+pip-delete-this-directory.txt
+
+# ----- Virtual Environment -----
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+.venv/
+
+# ----- IDE -----
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ----- Application Data -----
+data/logs/
+data/cache/
+data/chroma_db/
+*.db-journal
+*.db-wal
+*.db-shm
+
+# ----- Models (Large Files) -----
+models/kokoro/*.pth
+models/kokoro/voices/*.pt
+# Keep folder structure but ignore large files
+!models/kokoro/.gitkeep
+
+# ----- Build Artifacts -----
+*.exe
+*.msi
+*.dmg
+*.deb
+*.rpm
+dist/
+
+# ----- Testing -----
+.coverage
+htmlcov/
+.pytest_cache/
+.tox/
+*.cover
+.hypothesis/
+
+# ----- Jupyter -----
+.ipynb_checkpoints/
+*.ipynb
+
+# ----- Temporary Files -----
+*.tmp
+*.temp
+*.log
+*.bak
+~$*
