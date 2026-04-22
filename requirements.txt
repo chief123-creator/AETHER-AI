@@ -55,3 +55,13 @@ colorama==0.4.6             # Colored terminal output
 
 # ----- Packaging -----
 pyinstaller==6.6.0          # Create .exe file
+
+# System Control
+pycaw==20240210           # Windows volume control
+comtypes==1.4.1           # COM interface for pycaw
+screen-brightness-control==0.20.0  # Brightness control
+pyautogui==0.9.54         # Keyboard/mouse automation
+pynput==1.7.6             # Alternative input control
+
+# Add this to requirements.txt
+pynput==1.7.6  # Global hotkeys without admin

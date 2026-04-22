@@ -1,5 +1,5 @@
 """
-Main application window with voice integration.
+Main application window with full agent integration.
 """
 
 import asyncio
@@ -7,17 +7,16 @@ from typing import Optional
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QTextEdit, QLineEdit, QPushButton, QLabel, QSplitter,
-    QSystemTrayIcon, QMenu
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QTextEdit, QLineEdit, QPushButton, QLabel,
+    QSystemTrayIcon, QMenu, QApplication
 )
-from PySide6.QtCore import Qt, QSize, Signal, Slot, QTimer
-from PySide6.QtGui import QIcon, QAction, QCloseEvent, QFont
+from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtGui import QIcon, QAction, QCloseEvent
 
 from src.core.config import config
-from src.tools.llm.factory import LLMFactory
-from src.tools.llm.base import Message, MessageRole
-from src.capabilities.voice.voice_manager import VoiceManager, VoiceState
+from src.core.agent import AetherAgent, AgentState
+from src.capabilities.system.system_manager import SystemAction
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -33,7 +32,6 @@ class ChatWidget(QWidget):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self._setup_ui()
-        self.conversation: list[Message] = []
         
     def _setup_ui(self):
         """Setup the chat UI."""
@@ -60,7 +58,7 @@ class ChatWidget(QWidget):
         input_layout.setSpacing(10)
         
         self.message_input = QLineEdit()
-        self.message_input.setPlaceholderText("Type your message...")
+        self.message_input.setPlaceholderText("Type a message or command...")
         self.message_input.setStyleSheet("""
             QLineEdit {
                 background-color: #2d2d2d;
@@ -76,9 +74,9 @@ class ChatWidget(QWidget):
         """)
         self.message_input.returnPressed.connect(self._send_message)
         
-        # Voice button
         self.voice_button = QPushButton("🎤")
         self.voice_button.setFixedSize(40, 40)
+        self.voice_button.setToolTip("Voice input (Ctrl+Shift+Space)")
         self.voice_button.setStyleSheet("""
             QPushButton {
                 background-color: #2d2d2d;
@@ -146,13 +144,12 @@ class ChatWidget(QWidget):
                             border-radius: 18px 18px 4px 18px;
                             max-width: 70%;
                             font-size: 13px;">
-                    {message}
+                    {message.replace('<', '&lt;').replace('>', '&gt;')}
                 </div>
             </div>
         </div>
         """
         self._append_to_display(formatted)
-        self.conversation.append(Message(role=MessageRole.USER, content=message))
         
     def add_assistant_message(self, message: str):
         """Add an assistant message to the display."""
@@ -165,13 +162,12 @@ class ChatWidget(QWidget):
                             border-radius: 18px 18px 18px 4px;
                             max-width: 70%;
                             font-size: 13px;">
-                    {message}
+                    {message.replace('<', '&lt;').replace('>', '&gt;')}
                 </div>
             </div>
         </div>
         """
         self._append_to_display(formatted)
-        self.conversation.append(Message(role=MessageRole.ASSISTANT, content=message))
         
     def add_system_message(self, message: str):
         """Add a system message to the display."""
@@ -182,7 +178,7 @@ class ChatWidget(QWidget):
                          padding: 4px 12px; 
                          border-radius: 12px;
                          font-size: 11px;">
-                {message}
+                {message.replace('<', '&lt;').replace('>', '&gt;')}
             </span>
         </div>
         """
@@ -191,7 +187,6 @@ class ChatWidget(QWidget):
     def _append_to_display(self, html: str):
         """Append HTML to the chat display."""
         self.chat_display.append(html)
-        # Scroll to bottom
         self.chat_display.verticalScrollBar().setValue(
             self.chat_display.verticalScrollBar().maximum()
         )
@@ -199,7 +194,6 @@ class ChatWidget(QWidget):
     def clear(self):
         """Clear the chat display."""
         self.chat_display.clear()
-        self.conversation.clear()
         
     def set_loading(self, loading: bool):
         """Set loading state."""
@@ -210,24 +204,23 @@ class ChatWidget(QWidget):
 
 class MainWindow(QMainWindow):
     """
-    Main application window with voice integration.
+    Main application window with AetherAgent integration.
     """
     
     def __init__(self):
         super().__init__()
         
-        self.llm = LLMFactory.get_default()
-        self.voice_manager = VoiceManager()
+        # Initialize agent
+        self.agent = AetherAgent()
         
-        # Connect voice callbacks
-        self.voice_manager.on_state_change = self._on_voice_state_change
-        self.voice_manager.on_transcription = self._on_transcription
-        self.voice_manager.on_response = self._on_response
-        self.voice_manager.on_error = self._on_voice_error
+        # Connect agent callbacks
+        self.agent.on_state_change = self._on_agent_state_change
+        self.agent.on_response = self._on_agent_response
+        self.agent.on_transcription = self._on_transcription
+        self.agent.on_system_action = self._on_system_action
         
         self._setup_ui()
         self._setup_tray()
-        self._setup_shortcuts()
         
         logger.info("MainWindow initialized")
         
@@ -252,8 +245,6 @@ class MainWindow(QMainWindow):
         # Chat widget
         self.chat_widget = ChatWidget()
         self.chat_widget.message_sent.connect(self._handle_user_message_slot)
-        
-        # Connect voice button
         self.chat_widget.voice_button.clicked.connect(self._handle_voice_input_slot)
         
         layout.addWidget(self.chat_widget, 1)
@@ -280,10 +271,13 @@ class MainWindow(QMainWindow):
         
         # Welcome message
         self.chat_widget.add_assistant_message(
-            "Hello! I'm Aether, your personal AI assistant. "
-            "I can help you with tasks, answer questions, control your PC, "
-            "and automate browser actions.\n\n"
-            "Click the 🎤 button to speak, or type your message below."
+            "Hello! I'm Aether, your personal AI assistant.\n\n"
+            "I can help you with:\n"
+            "• Voice commands (try \"volume up\" or \"open chrome\")\n"
+            "• System control (volume, brightness, media)\n"
+            "• Answering questions\n"
+            "• Browser automation\n\n"
+            "Press Ctrl+Shift+Space anywhere to activate voice input!"
         )
         
     def _create_header(self) -> QWidget:
@@ -300,7 +294,6 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(header)
         layout.setContentsMargins(15, 0, 15, 0)
         
-        # Title
         title = QLabel("Aether")
         title.setStyleSheet("""
             QLabel {
@@ -310,8 +303,8 @@ class MainWindow(QMainWindow):
             }
         """)
         
-        # Status indicator
         self.status_indicator = QLabel("●")
+        self.status_indicator.setToolTip("Agent status")
         self.status_indicator.setStyleSheet("""
             QLabel {
                 color: #00ff00;
@@ -329,12 +322,10 @@ class MainWindow(QMainWindow):
         """Setup system tray icon."""
         self.tray_icon = QSystemTrayIcon(self)
         
-        # Set icon
         icon_path = Path(__file__).parent.parent / "resources" / "icons" / "tray_icon.png"
         if icon_path.exists():
             self.tray_icon.setIcon(QIcon(str(icon_path)))
         
-        # Tray menu
         tray_menu = QMenu()
         
         show_action = QAction("Show", self)
@@ -355,10 +346,6 @@ class MainWindow(QMainWindow):
         self.tray_icon.activated.connect(self._on_tray_activated)
         self.tray_icon.show()
         
-    def _setup_shortcuts(self):
-        """Setup keyboard shortcuts."""
-        pass
-        
     def _on_tray_activated(self, reason):
         """Handle tray icon activation."""
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
@@ -368,32 +355,33 @@ class MainWindow(QMainWindow):
                 self.show()
                 self.activateWindow()
     
-    def _on_voice_state_change(self, state: VoiceState):
-        """Handle voice state changes."""
+    def _on_agent_state_change(self, state: AgentState):
+        """Handle agent state changes."""
         state_messages = {
-            VoiceState.IDLE: "Ready",
-            VoiceState.LISTENING: "🎤 Listening...",
-            VoiceState.PROCESSING: "⚙️ Processing...",
-            VoiceState.SPEAKING: "🔊 Speaking...",
-            VoiceState.ERROR: "❌ Error"
+            AgentState.IDLE: "Ready",
+            AgentState.LISTENING: "🎤 Listening...",
+            AgentState.THINKING: "💭 Thinking...",
+            AgentState.EXECUTING: "⚡ Executing...",
+            AgentState.SPEAKING: "🔊 Speaking...",
+            AgentState.ERROR: "❌ Error"
         }
         
         self.status_label.setText(state_messages.get(state, "Ready"))
         
-        # Update status indicator color
         colors = {
-            VoiceState.IDLE: "#00ff00",
-            VoiceState.LISTENING: "#ffaa00",
-            VoiceState.PROCESSING: "#00aaff",
-            VoiceState.SPEAKING: "#aa00ff",
-            VoiceState.ERROR: "#ff0000"
+            AgentState.IDLE: "#00ff00",
+            AgentState.LISTENING: "#ffaa00",
+            AgentState.THINKING: "#00aaff",
+            AgentState.EXECUTING: "#ff6600",
+            AgentState.SPEAKING: "#aa00ff",
+            AgentState.ERROR: "#ff0000"
         }
         
         color = colors.get(state, "#00ff00")
         self.status_indicator.setStyleSheet(f"QLabel {{ color: {color}; font-size: 12px; }}")
         
         # Update voice button
-        if state == VoiceState.LISTENING:
+        if state == AgentState.LISTENING:
             self.chat_widget.voice_button.setText("⏺️")
             self.chat_widget.voice_button.setStyleSheet("""
                 QPushButton {
@@ -417,91 +405,58 @@ class MainWindow(QMainWindow):
                 QPushButton:hover {
                     background-color: #3d3d3d;
                 }
-                QPushButton:pressed {
-                    background-color: #0078d4;
-                }
             """)
+    
+    def _on_agent_response(self, text: str):
+        """Handle agent response."""
+        self.chat_widget.add_assistant_message(text)
     
     def _on_transcription(self, text: str):
         """Handle transcription result."""
-        self.chat_widget.add_system_message(f"🎤 You said: \"{text}\"")
+        self.chat_widget.add_system_message(f'🎤 "{text}"')
     
-    def _on_response(self, text: str):
-        """Handle LLM response."""
-        self.chat_widget.add_assistant_message(text)
+    def _on_system_action(self, action: SystemAction, params: dict):
+        """Handle system action execution."""
+        self.chat_widget.add_system_message(f"⚡ {action.value}: {params}")
     
-    def _on_voice_error(self, error: str):
-        """Handle voice error."""
-        self.chat_widget.add_system_message(f"❌ {error}")
-                
     @Slot(str)
     def _handle_user_message_slot(self, message: str):
+        """Wrapper slot for user message handling."""
         asyncio.ensure_future(self._handle_user_message(message))
     
     async def _handle_user_message(self, message: str):
         """Handle user text message."""
-        logger.info(f"User message: {message[:50]}...")
-        
-        # Display user message
         self.chat_widget.add_user_message(message)
-        
-        # Set loading state
         self.chat_widget.set_loading(True)
-        self.status_label.setText("Thinking...")
         
         try:
-            # Get AI response
-            response = await self.llm.generate(
-                messages=self.chat_widget.conversation,
-                temperature=config.config.llm.temperature,
-                max_tokens=config.config.llm.max_tokens
-            )
-            
-            # Display response
-            self.chat_widget.add_assistant_message(response.content)
-            
-            # Speak response (optional - can be disabled in settings)
-            if config.config.voice.tts_provider != "none":
-                await self.voice_manager.speak(response.content)
-            
-            # Log usage
-            logger.debug(f"LLM usage: {response.usage}")
-            
+            await self.agent.process_input(message)
+                
         except Exception as e:
-            logger.error(f"Error getting response: {e}")
+            logger.error(f"Error: {e}")
             self.chat_widget.add_system_message(f"Error: {str(e)}")
             
         finally:
-            # Reset loading state
             self.chat_widget.set_loading(False)
-            self.status_label.setText("Ready")
-            self.status_indicator.setStyleSheet("QLabel { color: #00ff00; font-size: 12px; }")
     
     @Slot()
     def _handle_voice_input_slot(self):
+        """Wrapper slot for voice input handling."""
         asyncio.ensure_future(self._handle_voice_input())
     
     async def _handle_voice_input(self):
         """Handle voice input button click."""
-        if self.voice_manager.state != VoiceState.IDLE:
-            self.voice_manager.stop()
+        if self.agent.state != AgentState.IDLE:
+            self.agent.stop()
             return
         
-        # Disable UI during voice input
         self.chat_widget.set_loading(True)
         
         try:
-            # Run voice pipeline
-            response = await self.voice_manager.listen_and_respond(max_duration=10.0)
-            
-            if response:
-                # Sync conversation history
-                self.chat_widget.conversation = self.voice_manager.conversation_history.copy()
-            
+            await self.agent.listen_and_respond()
         except Exception as e:
-            logger.error(f"Voice input error: {e}")
+            logger.error(f"Voice error: {e}")
             self.chat_widget.add_system_message(f"Voice error: {str(e)}")
-            
         finally:
             self.chat_widget.set_loading(False)
             
@@ -511,7 +466,7 @@ class MainWindow(QMainWindow):
         self.hide()
         self.tray_icon.showMessage(
             "Aether",
-            "Application minimized to system tray",
+            "Application minimized to system tray\nCtrl+Shift+Space to activate",
             QSystemTrayIcon.MessageIcon.Information,
             2000
         )
@@ -519,6 +474,6 @@ class MainWindow(QMainWindow):
     def _quit_app(self):
         """Quit the application."""
         logger.info("Quitting application...")
-        self.voice_manager.close()
+        self.agent.shutdown()
         self.tray_icon.hide()
         QApplication.quit()
