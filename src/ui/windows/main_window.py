@@ -277,6 +277,8 @@ class MainWindow(QMainWindow):
             "• System control (volume, brightness, media)\n"
             "• Answering questions\n"
             "• Browser automation\n\n"
+            "🧠 I'll remember our conversations and learn about you!\n"
+            "    Try telling me: \"My name is [your name]\" or \"I like [your interest]\"\n\n"
             "Press Ctrl+Shift+Space anywhere to activate voice input!"
         )
         
@@ -430,7 +432,38 @@ class MainWindow(QMainWindow):
         self.chat_widget.set_loading(True)
         
         try:
-            await self.agent.process_input(message)
+            # Check for memory-related commands
+            response = None
+            message_lower = message.lower()
+            
+            if any(phrase in message_lower for phrase in ['what do you remember', 'memory stats', 'how much do you remember']):
+                stats = await self.agent.get_memory_stats()
+                response = f"🧠 Memory Stats:\n"
+                response += f"• Current conversation: {stats['short_term_messages']} messages\n"
+                response += f"• Long-term vectors: {stats['long_term_vectors']['total']}\n"
+                response += f"• User facts learned: {stats['user_facts']}\n"
+                response += f"• Daily tasks: {stats['daily_summary']['tasks_completed']} completed"
+                
+            elif message_lower.startswith('do you remember') or message_lower.startswith('recall'):
+                query = message_lower.replace('do you remember', '').replace('recall', '').strip()
+                results = await self.agent.search_memory(query)
+                if results:
+                    response = f"🔍 I found {len(results)} relevant memories:\n"
+                    for r in results[:3]:
+                        response += f"• {r.get('document', '')[:100]}...\n"
+                else:
+                    response = "I don't remember anything about that."
+            
+            elif any(phrase in message_lower for phrase in ['what do you know about me', 'my profile', 'who am i']):
+                profile = await self.agent.get_user_profile()
+                response = f"👤 Here's what I know about you:\n{profile}"
+            
+            if response:
+                self.chat_widget.add_assistant_message(response)
+            else:
+                response = await self.agent.process_input(message)
+                if response:
+                    self.chat_widget.add_assistant_message(response)
                 
         except Exception as e:
             logger.error(f"Error: {e}")

@@ -4,7 +4,8 @@ Combines voice, system control, and LLM capabilities.
 """
 
 import asyncio
-from typing import Optional, Callable
+from email.mime import message
+from typing import Any, Dict, List, Optional, Callable
 from enum import Enum
 
 from src.tools.llm.factory import LLMFactory
@@ -15,7 +16,9 @@ from src.capabilities.system.hotkey_manager import HotkeyManager
 from src.core.intent_classifier import IntentClassifier, Intent, IntentType
 from src.core.config import config
 from src.utils.logger import get_logger
-
+from src.capabilities.browser.test_taker import TestTaker
+from src.capabilities.browser.web_researcher import WebResearcher
+from src.core.memory.memory_manager import MemoryManager
 logger = get_logger(__name__)
 
 
@@ -47,6 +50,10 @@ class AetherAgent:
         self.system = SystemManager()
         self.hotkeys = HotkeyManager()
         self.classifier = IntentClassifier()
+
+        #self browser tasks
+        self.test_taker: Optional[TestTaker] = None
+        self.researcher: Optional[WebResearcher] = None
         
         # State
         self.state = AgentState.IDLE
@@ -63,10 +70,14 @@ class AetherAgent:
         self.voice.on_transcription = self._on_transcription
         self.voice.on_response = self._on_response
         self.voice.on_error = self._on_error
+
+        #Memory manager
+        self.memory = MemoryManager()
         
         # Register hotkeys
         self._register_hotkeys()
         
+        logger.info("AetherAgent initialized with memory")
         logger.info("AetherAgent initialized")
     
     def _register_hotkeys(self):
@@ -172,40 +183,35 @@ class AetherAgent:
             self.on_state_change(state)
     
     async def process_input(self, text: str) -> Optional[str]:
-        """
-        Process user text input.
-        
-        Args:
-            text: User input text
-            
-        Returns:
-            Response text if applicable
-        """
+        """Process user text input with memory tracking."""
         self._set_state(AgentState.THINKING)
-        
+
+        # Start tracking this task
+        task_id = self.memory.start_task("user_input", text[:100])
+
         try:
-            # Classify intent
             intent = self.classifier.classify(text)
             logger.info(f"Intent: {intent.type.value}, action: {intent.action}")
-            
+
             if intent.type == IntentType.SYSTEM_CONTROL and intent.action:
-                # Execute system action
                 response = await self._execute_system_action(intent)
-                
+                self.memory.complete_task(task_id, response)
+
             elif intent.type == IntentType.VOICE_COMMAND:
-                # Handle voice-specific commands
                 response = await self._handle_voice_command(text)
-                
+                self.memory.complete_task(task_id, response)
+
             else:
-                # Chat with LLM
                 response = await self._chat(text)
-            
+                self.memory.complete_task(task_id, "chat_response")
+
             self._set_state(AgentState.IDLE)
             return response
-            
+
         except Exception as e:
             logger.error(f"Error processing input: {e}")
             self._set_state(AgentState.ERROR)
+            self.memory.complete_task(task_id, f"error: {str(e)}")
             return f"Sorry, I encountered an error: {str(e)}"
     
     async def _execute_system_action(self, intent: Intent) -> str:
@@ -228,6 +234,13 @@ class AetherAgent:
         
         try:
             await self.system.execute(action, **params)
+            
+            # Record app launch in memory
+            if action == SystemAction.LAUNCH_APP:
+                app_name = params.get('app_name', '')
+                if app_name:
+                    self.memory.episodic.record_app_launch(app_name)
+                    logger.info(f"Recorded app launch: {app_name}")
             
             # Generate response
             responses = {
@@ -290,28 +303,47 @@ class AetherAgent:
     
     async def _chat(self, message: str) -> str:
         """
-        Chat with LLM.
-        
-        Args:
-            message: User message
-            
-        Returns:
-            LLM response
+        Chat with LLM - now with memory context.
         """
-        self.conversation_history.append(
-            Message(role=MessageRole.USER, content=message)
-        )
-        
+        # Store user message in short-term memory
+        self.memory.remember_message(MessageRole.USER, message)
+
+        # Extract facts about the user
+        self.memory.extract_facts_from_message(message)
+
+        # Get user context for personalized responses
+        user_context = self.memory.get_user_context()
+
+        # Build messages with context
+        messages = []
+
+        # Add system message with user context if available
+        if user_context:
+            system_prompt = f"""You are Aether, a helpful AI assistant. 
+    You know the following about the user:
+    {user_context}
+
+    Use this information to personalize your responses when relevant."""
+            messages.append(Message(role=MessageRole.SYSTEM, content=system_prompt))
+
+        # Add recent conversation history
+        recent_messages = self.memory.get_conversation_context(max_messages=10)
+        messages.extend(recent_messages)
+
+        # Get AI response
         response = await self.llm.generate(
-            messages=self.conversation_history,
+            messages=messages,
             temperature=config.config.llm.temperature,
             max_tokens=config.config.llm.max_tokens
         )
-        
-        self.conversation_history.append(
-            Message(role=MessageRole.ASSISTANT, content=response.content)
-        )
-        
+
+        # Store assistant response
+        self.memory.remember_message(MessageRole.ASSISTANT, response.content)
+
+        # Also update conversation history (for backward compatibility)
+        self.conversation_history.append(Message(role=MessageRole.USER, content=message))
+        self.conversation_history.append(Message(role=MessageRole.ASSISTANT, content=response.content))
+
         return response.content
     
     async def listen_and_respond(self) -> Optional[str]:
@@ -376,6 +408,7 @@ class AetherAgent:
     
     def clear_history(self):
         """Clear conversation history."""
+        self.memory.clear_conversation()  
         self.conversation_history.clear()
         self.voice.clear_history()
         logger.info("Conversation history cleared")
@@ -386,6 +419,90 @@ class AetherAgent:
         self.hotkeys.stop()
         self.voice.close()
         self._set_state(AgentState.IDLE)
+
+    #memory management methods (wrappers around MemoryManager)
+    async def get_memory_stats(self) -> Dict:
+        """Get memory statistics."""
+        return self.memory.get_stats()
+
+    async def search_memory(self, query: str) -> List[Dict]:
+        """Search all memory."""
+        return self.memory.recall(query)
+
+    async def get_user_profile(self) -> str:
+        """Get everything known about the user."""
+        return self.memory.get_user_context() or "I haven't learned anything about you yet. Tell me about yourself!"
+    
+    # webs automation tasks
+    async def take_test(self, url: str) -> Dict[str, Any]:
+        """
+        Take an online test.
+        
+        Args:
+            url: Test URL
+            
+        Returns:
+            Test results
+        """
+        logger.info(f"Starting test at: {url}")
+        
+        self._set_state(AgentState.EXECUTING)
+        
+        try:
+            if not self.test_taker:
+                self.test_taker = TestTaker()
+            
+            # Set up progress callback
+            self.test_taker.on_progress = lambda p: logger.info(
+                f"Test progress: {p.questions_answered} questions answered"
+            )
+            
+            result = await self.test_taker.take_test(url)
+            
+            await self.voice.speak(f"Test completed. Answered {result['questions_answered']} questions.")
+            
+            return result
+            
+        except Exception as e:
+            logger.error(f"Test taking failed: {e}")
+            await self.voice.speak("Sorry, I couldn't complete the test.")
+            raise
+        
+        finally:
+            self._set_state(AgentState.IDLE)
+    
+    async def research_topic(self, topic: str) -> str:
+        """
+        Research a topic.
+        
+        Args:
+            topic: Research topic
+            
+        Returns:
+            Research summary
+        """
+        logger.info(f"Researching: {topic}")
+        
+        self._set_state(AgentState.THINKING)
+        
+        try:
+            if not self.researcher:
+                self.researcher = WebResearcher()
+            
+            result = await self.researcher.research(topic, depth=3)
+            
+            # Speak summary
+            await self.voice.speak(f"Here's what I found about {topic}: {result.summary}")
+            
+            return result.summary
+            
+        except Exception as e:
+            logger.error(f"Research failed: {e}")
+            await self.voice.speak("Sorry, I couldn't complete the research.")
+            raise
+        
+        finally:
+            self._set_state(AgentState.IDLE)
 
 
 __all__ = ["AetherAgent", "AgentState"]

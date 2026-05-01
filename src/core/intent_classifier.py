@@ -26,6 +26,19 @@ class IntentType(Enum):
     UNKNOWN = "unknown"
 
 
+# Add to EXPLICIT_PATTERNS:
+BROWSER_PATTERNS = {
+    "take_test": [
+        r"^(?:take|complete|do)(?:\s+the)?\s+(?:test|quiz|exam)",
+        r"^(?:help me with|assist with)(?:\s+the)?\s+(?:test|quiz)",
+        r"^(?:auto|automatically)\s+(?:complete|answer|take)\s+(?:test|quiz)",
+    ],
+    "research": [
+        r"^(?:research|look up|find information about|search for)\s+(.+)",
+        r"^(?:tell me about|what do you know about)\s+(.+)",
+        r"^(?:summarize|explain)\s+(.+)",
+    ],
+}
 @dataclass
 class Intent:
     """Represents a parsed user intent."""
@@ -116,6 +129,21 @@ class IntentClassifier:
         
         SystemAction.LAUNCH_APP: [
             r"^(?:open|launch|start|run)\s+(\w+(?:\s+\w+)*)$",
+        ],
+        
+        # Memory commands
+        "memory_stats": [
+            r"^(?:show|what are|get).*memory stats",
+            r"^what do you remember",
+            r"^how much do you remember",
+        ],
+        "memory_search": [
+            r"^(?:search|find|recall).*memory for (.+)",
+            r"^(?:do you remember|recall) (.+)",
+        ],
+        "user_profile": [
+            r"^(?:what do you know about me|tell me about me|my profile)",
+            r"^(?:who am i|what have i told you)",
         ],
     }
     
@@ -564,6 +592,5 @@ class IntentClassifier:
         
         intent = self.classify(text)
         return intent.type == IntentType.SYSTEM_CONTROL
-
-
+    
 __all__ = ["IntentClassifier", "Intent", "IntentType"]
