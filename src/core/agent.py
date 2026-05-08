@@ -8,6 +8,9 @@ from email.mime import message
 from typing import Any, Dict, List, Optional, Callable
 from enum import Enum
 
+from src.core.task_queue import TaskQueue, TaskPriority
+from src.core.scheduler import Scheduler
+from src.tools.notifications import NotificationManager
 from src.tools.llm.factory import LLMFactory
 from src.tools.llm.base import Message, MessageRole
 from src.capabilities.voice.voice_manager import VoiceManager, VoiceState
@@ -76,6 +79,19 @@ class AetherAgent:
         
         # Register hotkeys
         self._register_hotkeys()
+
+        # Task queue and scheduler
+        self.task_queue = TaskQueue(max_concurrent=3)
+        self.scheduler = Scheduler()
+        self.notifications = NotificationManager()
+
+        # Start scheduler in background
+        self.scheduler.start()
+
+        # Set up scheduler callback
+        self.scheduler.on_reminder = self._on_reminder
+
+        logger.info("AetherAgent initialized with scheduler and notifications")
         
         logger.info("AetherAgent initialized with memory")
         logger.info("AetherAgent initialized")
@@ -100,7 +116,26 @@ class AetherAgent:
         
         logger.info(f"Registered hotkeys: {config.config.ui.global_hotkey}, "
                    f"{config.config.ui.voice_hotkey}")
-    
+
+        # Add reminder method:
+    async def set_reminder(self, message: str, delay_seconds: float) -> str:
+        """Set a reminder."""
+        task_id = self.scheduler.schedule_reminder(
+            message=message,
+            delay_seconds=delay_seconds,
+            callback=self._reminder_callback
+        )
+        return task_id
+
+    async def _reminder_callback(self, message: str):
+        """Reminder callback - shows notification and speaks."""
+        self.notifications.show_reminder(message)
+        await self.voice.speak(f"Reminder: {message}")
+
+    def _on_reminder(self, task):
+        """Handle reminder firing."""
+        self.notifications.show_reminder(task.name)
+
     def _on_hotkey_activate(self):
         """Handle main activation hotkey (called from hotkey thread)."""
         logger.debug("Activation hotkey pressed")
@@ -415,6 +450,7 @@ class AetherAgent:
     
     def shutdown(self):
         """Clean shutdown of agent."""
+        logger.info("Shutting down AetherAgent")
         logger.info("Shutting down AetherAgent")
         self.hotkeys.stop()
         self.voice.close()
